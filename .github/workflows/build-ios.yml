@@ -1,0 +1,88 @@
+name: Build iOS IPA (Unsigned)
+
+on:
+  workflow_dispatch:
+    inputs:
+      xcode_dir:
+        description: "Thư mục chứa Unity-iPhone.xcodeproj (vd: . hoặc Build/iOS)"
+        required: false
+        default: "."
+      ipa_name:
+        description: "Tên file .ipa xuất ra (không gồm .ipa)"
+        required: false
+        default: "NroZen"
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Check Xcode project
+        id: locate
+        run: |
+          XCODE_DIR="${{ github.event.inputs.xcode_dir || '.' }}"
+          PROJ=$(find "$XCODE_DIR" -maxdepth 3 -name "Unity-iPhone.xcodeproj" | head -n 1)
+          if [ -z "$PROJ" ]; then
+            echo "::error::Không tìm thấy Unity-iPhone.xcodeproj trong '$XCODE_DIR'."
+            exit 1
+          fi
+          PROJ_DIR=$(dirname "$PROJ")
+          echo "proj_dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+          echo "Tìm thấy Xcode project tại: $PROJ_DIR"
+
+      - name: Install CocoaPods (nếu có Podfile)
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
+        run: |
+          if [ -f "Podfile" ]; then
+            pod install --repo-update
+          fi
+
+      - name: Build .app (unsigned)
+        working-directory: ${{ steps.locate.outputs.proj_dir }}
+        run: |
+          if [ -d "Unity-iPhone.xcworkspace" ]; then
+            xcodebuild -workspace Unity-iPhone.xcworkspace \
+              -scheme Unity-iPhone \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+          else
+            xcodebuild -project Unity-iPhone.xcodeproj \
+              -scheme Unity-iPhone \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+          fi
+
+      - name: Package .ipa
+        run: |
+          APP_PATH=$(find "$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::Không tìm thấy file .app sau khi build."
+            exit 1
+          fi
+          IPA_NAME="${{ github.event.inputs.ipa_name || 'NroZen' }}"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qr "$RUNNER_TEMP/${IPA_NAME}.ipa" Payload
+          ls -lh "$RUNNER_TEMP/${IPA_NAME}.ipa"
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.event.inputs.ipa_name || 'NroZen' }}-ipa
+          path: ${{ runner.temp }}/${{ github.event.inputs.ipa_name || 'NroZen' }}.ipa
+          retention-days: 14
